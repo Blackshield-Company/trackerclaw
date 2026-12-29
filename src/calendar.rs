@@ -22,6 +22,9 @@ pub fn week_view(db: &str) -> Result<Vec<(NaiveDate, Vec<Entry>)>> {
 }
 
 pub fn month_view(db: &str, year: i32, month: u32) -> Result<Vec<(NaiveDate, i64)>> {
+    if NaiveDate::from_ymd_opt(year, month, 1).is_none() {
+        anyhow::bail!("Invalid calendar date: year {}, month {}", year, month);
+    }
     let store = Store::open(Path::new(db))?;
     let mut days_in_month = 28;
     while NaiveDate::from_ymd_opt(year, month, days_in_month + 1).is_some() {
@@ -122,6 +125,14 @@ mod tests {
         let d1 = days.iter().find(|(d, _)| d.day() == 1).unwrap();
         assert_eq!(d1.1, 0);
         let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn month_view_rejects_invalid_dates() {
+        let db = temp_db();
+        for (year, month) in [(2026, 0), (2026, 13), (i32::MAX, 1)] {
+            assert!(month_view(db.to_str().unwrap(), year, month).is_err());
+        }
     }
 
     #[test]
