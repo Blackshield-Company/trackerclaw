@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,24 +153,101 @@ impl ClockifyClient {
     }
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ImportKey {
+    description: String,
+    started_at: String,
+    ended_at: Option<String>,
+    duration_seconds: Option<i64>,
+    tags: Option<String>,
+    project_id: Option<i64>,
+    user_id: Option<i64>,
+}
+
+impl ImportKey {
+    fn new(
+        description: &str,
+        started: &DateTime<Utc>,
+        ended: &DateTime<Utc>,
+        duration: i64,
+        tags: Option<String>,
+        project_id: Option<i64>,
+        user_id: i64,
+    ) -> Self {
+        Self {
+            description: description.to_string(),
+            started_at: started.to_rfc3339(),
+            ended_at: Some(ended.to_rfc3339()),
+            duration_seconds: Some(duration.max(0)),
+            tags,
+            project_id,
+            user_id: Some(user_id),
+        }
+    }
+}
+
 fn load_existing_keys(
     store: &Store,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Result<HashSet<(String, String)>> {
+) -> Result<HashSet<ImportKey>> {
     let entries = store.entries_for_date_range(start, end)?;
     Ok(entries
         .into_iter()
-        .map(|e| (e.name, e.started_at))
+        .map(|e| ImportKey {
+            description: e.name,
+            started_at: e.started_at,
+            ended_at: e.ended_at,
+            duration_seconds: e.duration_seconds,
+            tags: e.tags,
+            project_id: e.project_id,
+            user_id: e.user_id,
+        })
         .collect())
 }
 
-fn claim_import_key(
-    existing: &mut HashSet<(String, String)>,
-    description: &str,
-    started: &DateTime<Utc>,
-) -> bool {
-    existing.insert((description.to_string(), started.to_rfc3339()))
+fn claim_import_key(existing: &mut HashSet<ImportKey>, key: ImportKey) -> bool {
+    existing.insert(key)
+}
+
+fn import_toggl_entry(
+    store: &Store,
+    existing: &mut HashSet<ImportKey>,
+    e: &TogglEntry,
+    user_id: i64,
+) -> Result<bool> {
+    let started = DateTime::parse_from_rfc3339(&e.start)?.with_timezone(&Utc);
+    let ended = started + chrono::Duration::seconds(e.duration);
+    let duration = e.duration.max(0);
+    let tags = if e.tags.is_empty() {
+        None
+    } else {
+        Some(e.tags.join(","))
+    };
+    let key = ImportKey::new(
+        &e.description,
+        &started,
+        &ended,
+        duration,
+        tags.clone(),
+        None,
+        user_id,
+    );
+
+    if !claim_import_key(existing, key) {
+        return Ok(false);
+    }
+
+    store.insert_completed_entry(
+        &e.description,
+        tags.as_deref(),
+        None,
+        started,
+        ended,
+        duration,
+        user_id,
+    )?;
+    Ok(true)
 }
 
 pub async fn import_toggl(db: &str, api_token: &str, start: &str, end: &str) -> Result<()> {
@@ -188,29 +265,11 @@ pub async fn import_toggl(db: &str, api_token: &str, start: &str, end: &str) -> 
     let mut imported = 0;
     let mut skipped = 0;
     for e in entries {
-        let started = DateTime::parse_from_rfc3339(&e.start)?.with_timezone(&Utc);
-        let ended = started + chrono::Duration::seconds(e.duration);
-        let tags = if e.tags.is_empty() {
-            None
+        if import_toggl_entry(&store, &mut existing, &e, user_id)? {
+            imported += 1;
         } else {
-            Some(e.tags.join(","))
-        };
-
-        if !claim_import_key(&mut existing, &e.description, &started) {
             skipped += 1;
-            continue;
         }
-
-        store.insert_completed_entry(
-            &e.description,
-            tags.as_deref(),
-            None,
-            started,
-            ended,
-            e.duration,
-            user_id,
-        )?;
-        imported += 1;
     }
 
     println!(
@@ -267,6 +326,57 @@ pub async fn export_toggl(
     Ok(())
 }
 
+fn import_clockify_entry(
+    store: &Store,
+    existing: &mut HashSet<ImportKey>,
+    e: &ClockifyEntry,
+    project_map: &HashMap<String, String>,
+    user_id: i64,
+) -> Result<bool> {
+    let started = DateTime::parse_from_rfc3339(&e.start)?.with_timezone(&Utc);
+    let ended = DateTime::parse_from_rfc3339(&e.end)?.with_timezone(&Utc);
+    let duration = (ended - started).num_seconds().max(0);
+
+    let mut tags: Vec<String> = Vec::new();
+    if let Some(pid) = &e.project_id {
+        if let Some(name) = project_map.get(pid) {
+            tags.push(name.clone());
+        }
+    }
+    for tid in &e.tag_ids {
+        tags.push(tid.clone());
+    }
+    let tags = if tags.is_empty() {
+        None
+    } else {
+        Some(tags.join(","))
+    };
+    let key = ImportKey::new(
+        &e.description,
+        &started,
+        &ended,
+        duration,
+        tags.clone(),
+        None,
+        user_id,
+    );
+
+    if !claim_import_key(existing, key) {
+        return Ok(false);
+    }
+
+    store.insert_completed_entry(
+        &e.description,
+        tags.as_deref(),
+        None,
+        started,
+        ended,
+        duration,
+        user_id,
+    )?;
+    Ok(true)
+}
+
 pub async fn import_clockify(
     db: &str,
     api_key: &str,
@@ -280,7 +390,7 @@ pub async fn import_clockify(
     let client = ClockifyClient::new(api_key.to_string(), workspace_id.to_string());
 
     let projects = client.get_projects().await?;
-    let project_map: std::collections::HashMap<String, String> = projects.into_iter().collect();
+    let project_map: HashMap<String, String> = projects.into_iter().collect();
 
     let entries = client
         .get_time_entries(&start_dt.to_rfc3339(), &end_dt.to_rfc3339())
@@ -292,40 +402,11 @@ pub async fn import_clockify(
     let mut imported = 0;
     let mut skipped = 0;
     for e in entries {
-        let started = DateTime::parse_from_rfc3339(&e.start)?.with_timezone(&Utc);
-        let ended = DateTime::parse_from_rfc3339(&e.end)?.with_timezone(&Utc);
-        let duration = (ended - started).num_seconds();
-
-        let mut tags: Vec<String> = Vec::new();
-        if let Some(pid) = &e.project_id {
-            if let Some(name) = project_map.get(pid) {
-                tags.push(name.clone());
-            }
-        }
-        for tid in &e.tag_ids {
-            tags.push(tid.clone());
-        }
-        let tags_str = if tags.is_empty() {
-            None
+        if import_clockify_entry(&store, &mut existing, &e, &project_map, user_id)? {
+            imported += 1;
         } else {
-            Some(tags.join(","))
-        };
-
-        if !claim_import_key(&mut existing, &e.description, &started) {
             skipped += 1;
-            continue;
         }
-
-        store.insert_completed_entry(
-            &e.description,
-            tags_str.as_deref(),
-            None,
-            started,
-            ended,
-            duration,
-            user_id,
-        )?;
-        imported += 1;
     }
 
     println!(
@@ -353,6 +434,70 @@ mod tests {
         ))
     }
 
+    fn clean_db(db: &std::path::Path) {
+        let _ = std::fs::remove_file(db);
+        let _ = std::fs::remove_file(db.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db.with_extension("db-shm"));
+    }
+
+    fn test_time(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn test_range() -> (DateTime<Utc>, DateTime<Utc>) {
+        (
+            test_time("2026-06-01T00:00:00Z"),
+            test_time("2026-06-02T00:00:00Z"),
+        )
+    }
+
+    fn seed_entry(
+        store: &Store,
+        description: &str,
+        ended: &str,
+        duration: i64,
+        tags: Option<&str>,
+        project_id: Option<i64>,
+        user_id: i64,
+    ) {
+        store
+            .insert_completed_entry(
+                description,
+                tags,
+                project_id,
+                test_time("2026-06-01T10:00:00Z"),
+                test_time(ended),
+                duration,
+                user_id,
+            )
+            .unwrap();
+    }
+
+    fn toggl_entry(description: &str, duration: i64, tags: &[&str]) -> TogglEntry {
+        TogglEntry {
+            description: description.to_string(),
+            start: "2026-06-01T10:00:00Z".to_string(),
+            duration,
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+        }
+    }
+
+    fn clockify_entry(description: &str, ended: &str, tags: &[&str]) -> ClockifyEntry {
+        ClockifyEntry {
+            description: description.to_string(),
+            start: "2026-06-01T10:00:00Z".to_string(),
+            end: ended.to_string(),
+            project_id: Some("p1".to_string()),
+            tag_ids: tags.iter().map(|tag| tag.to_string()).collect(),
+        }
+    }
+
+    fn project_map() -> HashMap<String, String> {
+        HashMap::from([("p1".to_string(), "Project".to_string())])
+    }
+
     #[test]
     fn toggl_entry_deserializes_api_shape() {
         let json = r#"{"description":"Fix bug","start":"2026-06-01T10:00:00+00:00","duration":3600,"tags":["rust","backend"]}"#;
@@ -371,41 +516,261 @@ mod tests {
     }
 
     #[test]
-    fn import_keys_reject_duplicates_within_the_same_batch() {
-        let started = DateTime::parse_from_rfc3339("2020-01-02T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+    fn import_keys_compare_all_meaningful_fields() {
+        let started = test_time("2026-06-01T10:00:00Z");
+        let ended = test_time("2026-06-01T11:00:00Z");
+        let base = ImportKey::new(
+            "entry",
+            &started,
+            &ended,
+            3600,
+            Some("rust".to_string()),
+            None,
+            1,
+        );
+        let changed = [
+            ImportKey {
+                duration_seconds: Some(1800),
+                ..base.clone()
+            },
+            ImportKey {
+                ended_at: Some(test_time("2026-06-01T10:30:00Z").to_rfc3339()),
+                ..base.clone()
+            },
+            ImportKey {
+                tags: Some("other".to_string()),
+                ..base.clone()
+            },
+            ImportKey {
+                project_id: Some(7),
+                ..base.clone()
+            },
+            ImportKey {
+                user_id: Some(2),
+                ..base.clone()
+            },
+        ];
         let mut existing = HashSet::new();
-        existing.insert(("existing".to_string(), started.to_rfc3339()));
 
-        assert!(!claim_import_key(&mut existing, "existing", &started));
-        assert!(claim_import_key(&mut existing, "new", &started));
-        assert!(!claim_import_key(&mut existing, "new", &started));
-        assert_eq!(existing.len(), 2);
+        assert!(claim_import_key(&mut existing, base.clone()));
+        assert!(!claim_import_key(&mut existing, base));
+        for key in changed {
+            assert!(
+                claim_import_key(&mut existing, key.clone()),
+                "entry differing only in a meaningful field was rejected: {key:?}"
+            );
+        }
+        assert_eq!(existing.len(), 6);
     }
 
     #[test]
-    fn existing_keys_detect_duplicates() {
+    fn toggl_import_deduplicates_using_all_stored_fields() {
         let db = temp_db();
+        clean_db(&db);
         let store = Store::open(&db).unwrap();
-        let start = Utc::now() - chrono::Duration::days(1);
-        let end = Utc::now() + chrono::Duration::days(1);
-        let t0 = Utc::now() - chrono::Duration::hours(2);
-        store
-            .insert_completed_entry(
-                "dup",
-                None,
-                None,
-                t0,
-                t0 + chrono::Duration::hours(1),
-                3600,
-                1,
-            )
-            .unwrap();
+        seed_entry(
+            &store,
+            "exact",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("rust"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "duration",
+            "2026-06-01T11:00:00Z",
+            1800,
+            Some("rust"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "end",
+            "2026-06-01T10:30:00Z",
+            3600,
+            Some("rust"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "tags",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("other"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "project",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("rust"),
+            Some(7),
+            1,
+        );
+        seed_entry(
+            &store,
+            "user",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("rust"),
+            None,
+            2,
+        );
+        let (start, end) = test_range();
+        let mut existing = load_existing_keys(&store, start, end).unwrap();
 
-        let keys = load_existing_keys(&store, start, end).unwrap();
-        assert!(keys.contains(&("dup".to_string(), t0.to_rfc3339())));
-        assert!(!keys.contains(&("other".to_string(), t0.to_rfc3339())));
-        let _ = std::fs::remove_file(&db);
+        assert!(!import_toggl_entry(
+            &store,
+            &mut existing,
+            &toggl_entry("exact", 3600, &["rust"]),
+            1,
+        )
+        .unwrap());
+        for description in ["duration", "end", "tags", "project", "user"] {
+            assert!(
+                import_toggl_entry(
+                    &store,
+                    &mut existing,
+                    &toggl_entry(description, 3600, &["rust"]),
+                    1,
+                )
+                .unwrap(),
+                "Toggl skipped an existing entry with a different {description}"
+            );
+        }
+
+        let batch_exact = toggl_entry("batch exact", 3600, &["rust"]);
+        assert!(import_toggl_entry(&store, &mut existing, &batch_exact, 1).unwrap());
+        assert!(!import_toggl_entry(&store, &mut existing, &batch_exact, 1).unwrap());
+        for (first, second) in [
+            (
+                toggl_entry("batch duration", 1800, &["rust"]),
+                toggl_entry("batch duration", 3600, &["rust"]),
+            ),
+            (
+                toggl_entry("batch tags", 3600, &["other"]),
+                toggl_entry("batch tags", 3600, &["rust"]),
+            ),
+        ] {
+            assert!(import_toggl_entry(&store, &mut existing, &first, 1).unwrap());
+            assert!(import_toggl_entry(&store, &mut existing, &second, 1).unwrap());
+        }
+
+        assert_eq!(store.entries_for_date_range(start, end).unwrap().len(), 16);
+        drop(store);
+        clean_db(&db);
+    }
+
+    #[test]
+    fn clockify_import_deduplicates_using_all_stored_fields() {
+        let db = temp_db();
+        clean_db(&db);
+        let store = Store::open(&db).unwrap();
+        seed_entry(
+            &store,
+            "exact",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("Project,t1"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "duration",
+            "2026-06-01T11:00:00Z",
+            1800,
+            Some("Project,t1"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "end",
+            "2026-06-01T10:30:00Z",
+            3600,
+            Some("Project,t1"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "tags",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("Project,other"),
+            None,
+            1,
+        );
+        seed_entry(
+            &store,
+            "project",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("Project,t1"),
+            Some(7),
+            1,
+        );
+        seed_entry(
+            &store,
+            "user",
+            "2026-06-01T11:00:00Z",
+            3600,
+            Some("Project,t1"),
+            None,
+            2,
+        );
+        let (start, end) = test_range();
+        let mut existing = load_existing_keys(&store, start, end).unwrap();
+        let projects = project_map();
+
+        assert!(!import_clockify_entry(
+            &store,
+            &mut existing,
+            &clockify_entry("exact", "2026-06-01T11:00:00Z", &["t1"]),
+            &projects,
+            1,
+        )
+        .unwrap());
+        for description in ["duration", "end", "tags", "project", "user"] {
+            assert!(
+                import_clockify_entry(
+                    &store,
+                    &mut existing,
+                    &clockify_entry(description, "2026-06-01T11:00:00Z", &["t1"]),
+                    &projects,
+                    1,
+                )
+                .unwrap(),
+                "Clockify skipped an existing entry with a different {description}"
+            );
+        }
+
+        let batch_exact = clockify_entry("batch exact", "2026-06-01T11:00:00Z", &["t1"]);
+        assert!(import_clockify_entry(&store, &mut existing, &batch_exact, &projects, 1).unwrap());
+        assert!(!import_clockify_entry(&store, &mut existing, &batch_exact, &projects, 1).unwrap());
+        for (first, second) in [
+            (
+                clockify_entry("batch duration", "2026-06-01T10:30:00Z", &["t1"]),
+                clockify_entry("batch duration", "2026-06-01T11:00:00Z", &["t1"]),
+            ),
+            (
+                clockify_entry("batch tags", "2026-06-01T11:00:00Z", &["other"]),
+                clockify_entry("batch tags", "2026-06-01T11:00:00Z", &["t1"]),
+            ),
+        ] {
+            assert!(import_clockify_entry(&store, &mut existing, &first, &projects, 1).unwrap());
+            assert!(import_clockify_entry(&store, &mut existing, &second, &projects, 1).unwrap());
+        }
+
+        assert_eq!(store.entries_for_date_range(start, end).unwrap().len(), 16);
+        drop(store);
+        clean_db(&db);
     }
 }
