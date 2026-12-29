@@ -82,7 +82,7 @@ pub fn bar_chart(data: &[(String, f64)], title: &str, width: u32, height: u32) -
 
         let show_label = data.len() <= 14 || i % 2 == 0;
         if show_label {
-            let label_text = if label.len() > 6 { &label[..6] } else { label };
+            let label_text = label.chars().take(6).collect::<String>();
             let _ = write!(
                 svg,
                 r##"<text x="{}" y="{}" text-anchor="end" fill="#888" font-size="9" font-family="monospace" transform="rotate(-45 {}, {})">{}</text>"##,
@@ -194,8 +194,8 @@ pub fn pie_chart(data: &[(String, i64)], title: &str, width: u32, height: u32) -
         // Legend
         let hours = *value as f64 / 3600.0;
         let ly = 50 + i as u32 * 22;
-        let display_label = if label.len() > 18 {
-            format!("{}...", &label[..15])
+        let display_label = if label.chars().count() > 18 {
+            format!("{}...", label.chars().take(15).collect::<String>())
         } else {
             label.clone()
         };
@@ -326,6 +326,20 @@ mod tests {
         // A single 100% slice crosses the 180° large-arc threshold.
         let svg = pie_chart(&[("all".to_string(), 3600)], "One", 700, 350);
         assert!(svg.contains("100.0%"));
+    }
+
+    #[test]
+    fn svg_charts_truncate_utf8_labels_at_character_boundaries() {
+        let bar = bar_chart(&[("abcdeéfg".to_string(), 1.0)], "Test", 700, 300);
+        assert!(bar.contains(">abcdeé</text>"));
+
+        let pie = pie_chart(
+            &[("abcdefghijklmnéqrstu".to_string(), 3600)],
+            "Breakdown",
+            700,
+            350,
+        );
+        assert!(pie.contains("abcdefghijklmné..."));
     }
 
     #[test]
