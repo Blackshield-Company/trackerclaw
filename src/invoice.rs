@@ -39,7 +39,9 @@ pub fn generate_invoice(
     let store = Store::open(Path::new(db))?;
     let entries = if let Some(name) = project {
         if let Some(p) = store.get_project_by_name(name)? {
-            store.list_by_project(p.id, days, user_id, is_admin)?
+            let mut entries = store.invoice_entries(days, tag, user_id, is_admin)?;
+            entries.retain(|entry| entry.project_id == Some(p.id));
+            entries
         } else {
             store.invoice_entries(days, tag, user_id, is_admin)?
         }
@@ -500,6 +502,53 @@ mod tests {
             generate_invoice(db.to_str().unwrap(), "Acme", 100.0, 7, None, None, 2, false).unwrap();
         assert_eq!(inv.entries.len(), 1);
         assert_eq!(inv.entries[0].description, "mine");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn project_invoice_also_applies_tag_filter() {
+        let db = temp_db();
+        let project_id;
+        let other_project_id;
+        {
+            let store = Store::open(&db).unwrap();
+            project_id = store.add_project("client", None, None, None).unwrap();
+            other_project_id = store.add_project("other", None, None, None).unwrap();
+            let started_at = DateTime::parse_from_rfc3339("2020-01-02T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc);
+            for (name, tags, entry_project_id) in [
+                ("matching", "billable", project_id),
+                ("wrong tag", "internal", project_id),
+                ("wrong project", "billable", other_project_id),
+            ] {
+                store
+                    .insert_completed_entry(
+                        name,
+                        Some(tags),
+                        Some(entry_project_id),
+                        started_at,
+                        started_at + Duration::hours(1),
+                        3600,
+                        1,
+                    )
+                    .unwrap();
+            }
+        }
+
+        let inv = generate_invoice(
+            db.to_str().unwrap(),
+            "Acme",
+            100.0,
+            365_000,
+            Some("billable"),
+            Some("client"),
+            1,
+            true,
+        )
+        .unwrap();
+        assert_eq!(inv.entries.len(), 1);
+        assert_eq!(inv.entries[0].description, "matching");
         let _ = std::fs::remove_file(&db);
     }
 
