@@ -19,8 +19,8 @@ pub fn bar_chart(data: &[(String, f64)], title: &str, width: u32, height: u32) -
     let margin_bottom = 60;
     let margin_left = 50;
     let margin_right = 20;
-    let chart_w = width - margin_left - margin_right;
-    let chart_h = height - margin_top - margin_bottom;
+    let chart_w = width.saturating_sub(margin_left + margin_right);
+    let chart_h = height.saturating_sub(margin_top + margin_bottom);
 
     let max_val = data
         .iter()
@@ -87,9 +87,9 @@ pub fn bar_chart(data: &[(String, f64)], title: &str, width: u32, height: u32) -
                 svg,
                 r##"<text x="{}" y="{}" text-anchor="end" fill="#888" font-size="9" font-family="monospace" transform="rotate(-45 {}, {})">{}</text>"##,
                 x + bar_width / 2.0,
-                height - margin_bottom + 15,
+                height.saturating_sub(margin_bottom).saturating_add(15),
                 x + bar_width / 2.0,
-                height - margin_bottom + 15,
+                height.saturating_sub(margin_bottom).saturating_add(15),
                 label_text
             );
         }
@@ -203,10 +203,10 @@ pub fn pie_chart(data: &[(String, i64)], title: &str, width: u32, height: u32) -
             svg,
             r##"<rect x="{}" y="{}" width="12" height="12" fill="{}" rx="2"/>
             <text x="{}" y="{}" fill="#e0e0e0" font-size="11" font-family="monospace">{} ({:.1}h)</text>"##,
-            width - 140,
+            width.saturating_sub(140),
             ly,
             color,
-            width - 125,
+            width.saturating_sub(125),
             ly + 10,
             display_label,
             hours
@@ -326,6 +326,22 @@ mod tests {
         // A single 100% slice crosses the 180° large-arc threshold.
         let svg = pie_chart(&[("all".to_string(), 3600)], "One", 700, 350);
         assert!(svg.contains("100.0%"));
+    }
+
+    #[test]
+    fn svg_charts_handle_dimensions_smaller_than_margins() {
+        for (width, height) in [(0, 0), (60, 90), (70, 100)] {
+            let bar = bar_chart(&[("day".to_string(), 1.0)], "Test", width, height);
+            assert!(bar.contains("</svg>"));
+
+            let pie = pie_chart(
+                &[("project".to_string(), 3600)],
+                "Breakdown",
+                width,
+                height,
+            );
+            assert!(pie.contains("</svg>"));
+        }
     }
 
     #[test]
