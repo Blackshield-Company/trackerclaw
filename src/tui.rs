@@ -151,6 +151,8 @@ pub async fn run(db: &str) -> Result<()> {
                         state.calendar_year,
                         state.calendar_month,
                         &store,
+                        user_id,
+                        is_admin,
                     );
                 }
             }
@@ -414,12 +416,32 @@ fn render_project_chart(
     f.render_widget(budget_widget, chunks[1]);
 }
 
+fn calendar_seconds_by_day(
+    entries: Vec<crate::store::Entry>,
+    user_id: i64,
+    is_admin: bool,
+) -> std::collections::HashMap<u32, i64> {
+    let mut daily = std::collections::HashMap::new();
+    for entry in entries {
+        if !is_admin && entry.user_id != Some(user_id) {
+            continue;
+        }
+        if let Ok(date) = chrono::DateTime::parse_from_rfc3339(&entry.started_at) {
+            let day = date.day();
+            *daily.entry(day).or_insert(0) += entry.duration_seconds.unwrap_or(0);
+        }
+    }
+    daily
+}
+
 fn render_calendar(
     f: &mut ratatui::Frame,
     area: Rect,
     year: i32,
     month: u32,
     store: &Store,
+    user_id: i64,
+    is_admin: bool,
 ) -> Result<()> {
     use chrono::Datelike;
     let first = chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap();
@@ -435,13 +457,7 @@ fn render_calendar(
         .unwrap();
     let end = start + chrono::Duration::days(days_in_month as i64);
     let entries = store.entries_for_date_range(start, end)?;
-    let mut daily: std::collections::HashMap<u32, i64> = std::collections::HashMap::new();
-    for e in entries {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&e.started_at) {
-            let day = dt.day();
-            *daily.entry(day).or_insert(0) += e.duration_seconds.unwrap_or(0);
-        }
-    }
+    let daily = calendar_seconds_by_day(entries, user_id, is_admin);
 
     let mut lines = vec![
         Line::from(vec![Span::styled(
@@ -501,4 +517,34 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup_layout[1])[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calendar_entries() -> Vec<crate::store::Entry> {
+        [(1, 3600), (2, 1800)]
+            .into_iter()
+            .map(|(user_id, duration_seconds)| crate::store::Entry {
+                id: user_id,
+                name: "task".to_string(),
+                tags: None,
+                project_id: None,
+                user_id: Some(user_id),
+                started_at: "2020-01-02T12:00:00Z".to_string(),
+                ended_at: None,
+                duration_seconds: Some(duration_seconds),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn member_calendar_excludes_other_users_entries() {
+        let member = calendar_seconds_by_day(calendar_entries(), 2, false);
+        assert_eq!(member.get(&2), Some(&1800));
+
+        let admin = calendar_seconds_by_day(calendar_entries(), 2, true);
+        assert_eq!(admin.get(&2), Some(&5400));
+    }
 }
