@@ -7,14 +7,8 @@ const COLORS: &[&str] = &[
 
 fn xml_escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
-    for (index, ch) in text.char_indices() {
+    for ch in text.chars() {
         match ch {
-            '&' if ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"]
-                .iter()
-                .any(|entity| text[index..].starts_with(entity)) =>
-            {
-                escaped.push('&');
-            }
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
@@ -392,14 +386,12 @@ mod tests {
         assert!(pie.contains(&format!(">{escaped_title}</text>")));
         assert!(pie.contains(">&lt;&amp;&gt;&quot;&apos;project (1.0h)</text>"));
 
-        let escaped_title = "&lt;Safe&gt; &amp; &quot;Q&quot; &apos;A&apos;";
-        let bar = bar_chart(&[("&amp;".to_string(), 1.0)], escaped_title, 700, 300);
-        assert!(bar.contains(&format!(">{escaped_title}</text>")));
-        assert!(bar.contains(">&amp;</text>"));
+        let bar = bar_chart(&[("&amp;".to_string(), 1.0)], title, 700, 300);
+        assert!(bar.contains(">&amp;amp;</text>"));
 
-        let pie = pie_chart(&[("&amp;".to_string(), 3600)], escaped_title, 700, 350);
-        assert!(pie.contains(&format!(">{escaped_title}</text>")));
-        assert!(pie.contains(">&amp; (1.0h)</text>"));
+        let pie = pie_chart(&[("&lt;script&gt;".to_string(), 3600)], title, 700, 350);
+        assert!(pie.contains(">&amp;lt;script&amp;gt; (1.0h)</text>"));
+        assert!(!pie.contains("<script"));
     }
 
     #[test]
