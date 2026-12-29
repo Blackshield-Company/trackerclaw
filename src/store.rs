@@ -1239,4 +1239,129 @@ mod tests {
         assert!(store_a.list_recent(1, 1, true).unwrap().len() == 1);
         let _ = fs::remove_file(&db);
     }
+
+    #[test]
+    fn date_range_is_start_inclusive_end_exclusive_and_ordered() {
+        let db = temp_db();
+        let store = Store::open(Path::new(&db)).unwrap();
+        let start = DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let end = DateTime::parse_from_rfc3339("2026-06-02T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        for (name, timestamp) in [
+            ("end", "2026-06-02T00:00:00Z"),
+            ("middle", "2026-06-01T12:00:00Z"),
+            ("before", "2026-05-31T23:59:59Z"),
+            ("start", "2026-06-01T00:00:00Z"),
+        ] {
+            let started = DateTime::parse_from_rfc3339(timestamp)
+                .unwrap()
+                .with_timezone(&Utc);
+            store
+                .insert_completed_entry(
+                    name,
+                    None,
+                    None,
+                    started,
+                    started + Duration::minutes(30),
+                    1800,
+                    1,
+                )
+                .unwrap();
+        }
+        store
+            .conn
+            .execute(
+                "INSERT INTO entries (name, tags, project_id, started_at, ended_at, duration_seconds, user_id)
+                 VALUES ('open', NULL, NULL, '2026-06-01T08:00:00+00:00', NULL, NULL, 1)",
+                [],
+            )
+            .unwrap();
+
+        let entries = store.entries_for_date_range(start, end).unwrap();
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["start", "middle"]);
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn update_entry_normalizes_offsets_and_failed_update_is_atomic() {
+        let db = temp_db();
+        let store = Store::open(Path::new(&db)).unwrap();
+        let started = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let id = store
+            .insert_completed_entry(
+                "original",
+                Some("rust"),
+                None,
+                started,
+                started + Duration::hours(1),
+                3600,
+                1,
+            )
+            .unwrap();
+
+        store
+            .update_entry(
+                id,
+                None,
+                None,
+                Some("2026-06-01T12:30:00+02:30"),
+                Some("2026-06-01T13:45:00+03:00"),
+            )
+            .unwrap();
+        let updated = store.get_entry_by_id(id).unwrap().unwrap();
+        assert_eq!(updated.name, "original");
+        assert_eq!(updated.tags.as_deref(), Some("rust"));
+        assert_eq!(updated.started_at, "2026-06-01T10:00:00+00:00");
+        assert_eq!(updated.ended_at.as_deref(), Some("2026-06-01T10:45:00+00:00"));
+        assert_eq!(updated.duration_seconds, Some(2700));
+
+        assert!(store
+            .update_entry(id, Some("changed"), None, Some("invalid"), None)
+            .is_err());
+        let unchanged = store.get_entry_by_id(id).unwrap().unwrap();
+        assert_eq!(unchanged.name, "original");
+        assert_eq!(unchanged.started_at, updated.started_at);
+        assert_eq!(unchanged.ended_at, updated.ended_at);
+        assert_eq!(unchanged.duration_seconds, updated.duration_seconds);
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn project_with_entries_cannot_be_deleted_until_entries_are_removed() {
+        let db = temp_db();
+        let store = Store::open(Path::new(&db)).unwrap();
+        let project_id = store.add_project("client", None, None, None).unwrap();
+        let started = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let entry_id = store
+            .insert_completed_entry(
+                "work",
+                None,
+                Some(project_id),
+                started,
+                started + Duration::hours(1),
+                3600,
+                1,
+            )
+            .unwrap();
+
+        assert_eq!(
+            store.delete_project(project_id).unwrap_err().to_string(),
+            "Cannot delete project with existing time entries."
+        );
+        assert!(store.get_project_by_id(project_id).unwrap().is_some());
+
+        store.delete_entry(entry_id).unwrap();
+        store.delete_project(project_id).unwrap();
+        assert!(store.get_project_by_id(project_id).unwrap().is_none());
+        let _ = fs::remove_file(&db);
+    }
 }
