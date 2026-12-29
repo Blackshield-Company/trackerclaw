@@ -748,7 +748,7 @@ impl Store {
              FROM entries
              WHERE started_at >= ?1 AND project_id = ?2{}
              ORDER BY started_at DESC",
-            self.user_filter(is_admin)
+            self.user_filter_range(is_admin)
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = if is_admin {
@@ -792,9 +792,10 @@ mod tests {
 
     fn temp_db() -> String {
         let n = DB_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path = format!("/tmp/trackerclaw_test_{}_{}.db", std::process::id(), n);
+        let path =
+            std::env::temp_dir().join(format!("trackerclaw_test_{}_{}.db", std::process::id(), n));
         let _ = fs::remove_file(&path);
-        path
+        path.to_string_lossy().into_owned()
     }
 
     #[test]
@@ -1075,6 +1076,32 @@ mod tests {
         let entries = store
             .invoice_entries(7, Some("billable"), 2, false)
             .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "bob task");
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn member_project_filter_uses_user_id_placeholder() {
+        let db = temp_db();
+        let store = Store::open(Path::new(&db)).unwrap();
+        let project_id = store.add_project("rust", None, None, None).unwrap();
+        let now = Utc::now();
+        for (name, user_id) in [("alice task", 1), ("bob task", 2)] {
+            store
+                .insert_completed_entry(
+                    name,
+                    None,
+                    Some(project_id),
+                    now - Duration::hours(1),
+                    now,
+                    3600,
+                    user_id,
+                )
+                .unwrap();
+        }
+
+        let entries = store.list_by_project(project_id, 7, 2, false).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "bob task");
         let _ = fs::remove_file(&db);
