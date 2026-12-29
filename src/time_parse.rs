@@ -49,4 +49,18 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse_date("not-a-date").is_err());
     }
+
+    #[test]
+    fn normalizes_non_utc_offsets() {
+        let dt = parse_date("2026-06-19T09:30:00+02:30").unwrap();
+        assert_eq!(dt.to_rfc3339(), "2026-06-19T07:00:00+00:00");
+    }
+
+    #[test]
+    fn rejects_naive_datetimes_and_invalid_calendar_dates() {
+        for input in ["2026-06-19T09:30:00", "2026-02-29"] {
+            let error = parse_date(input).unwrap_err().to_string();
+            assert!(error.contains(input), "unexpected error: {error}");
+        }
+    }
 }

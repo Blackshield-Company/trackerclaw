@@ -240,3 +240,43 @@ tags = "golang"
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(pattern: &str, tags: &str) -> TagRule {
+        TagRule {
+            pattern: pattern.to_string(),
+            tags: tags.to_string(),
+        }
+    }
+
+    #[test]
+    fn match_tags_combines_rules_and_deduplicates_trimmed_tags() {
+        let config = TagConfig {
+            rules: vec![
+                rule("(?i)firefox", " web, browsing,,web "),
+                rule("browser", "browsing, research"),
+            ],
+        };
+
+        assert_eq!(
+            match_tags("Firefox browser", &config).as_deref(),
+            Some("web, browsing, research")
+        );
+    }
+
+    #[test]
+    fn match_tags_ignores_invalid_patterns_and_empty_results() {
+        let config = TagConfig {
+            rules: vec![rule("(", "broken"), rule("(?i)rust", " rust, ,")],
+        };
+        assert_eq!(match_tags("Rust", &config).as_deref(), Some("rust"));
+
+        let config = TagConfig {
+            rules: vec![rule("[", "broken"), rule("python", " , ")],
+        };
+        assert_eq!(match_tags("Rust", &config), None);
+    }
+}

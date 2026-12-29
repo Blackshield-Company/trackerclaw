@@ -125,4 +125,18 @@ mod tests {
         assert_eq!(cfg.default_rate, 150.0);
         assert_eq!(cfg.theme, "synthwave");
     }
+
+    #[test]
+    fn partial_config_preserves_defaults_for_missing_fields() {
+        let cfg: AppConfig = toml::from_str(
+            "pomodoro_work_minutes = 50\ndefault_rate = 200.5\ntheme = \"plain\"",
+        )
+        .unwrap();
+
+        assert_eq!(cfg.idle_threshold_ms, DEFAULT_IDLE_THRESHOLD_MS);
+        assert_eq!(cfg.pomodoro_work_minutes, 50);
+        assert_eq!(cfg.pomodoro_break_minutes, DEFAULT_POMODORO_BREAK_MINUTES);
+        assert_eq!(cfg.default_rate, 200.5);
+        assert_eq!(cfg.theme, "plain");
+    }
 }
