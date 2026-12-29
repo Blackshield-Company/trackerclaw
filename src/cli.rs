@@ -255,7 +255,8 @@ fn ical_escape(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace(';', "\\;")
         .replace(',', "\\,")
-        .replace('\n', "\\n")
+        .replace("\r\n", "\\n")
+        .replace(['\r', '\n'], "\\n")
 }
 
 #[cfg(test)]
@@ -320,6 +321,11 @@ mod tests {
     #[test]
     fn ical_escape_specials() {
         assert_eq!(ical_escape("a,b;c\nd"), "a\\,b\\;c\\nd");
+    }
+
+    #[test]
+    fn ical_escape_removes_all_raw_newlines() {
+        assert_eq!(ical_escape("a\rb\r\nc\nd"), "a\\nb\\nc\\nd");
     }
 
     #[tokio::test]
