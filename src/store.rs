@@ -484,7 +484,11 @@ impl Store {
         is_admin: bool,
     ) -> Result<Vec<Entry>> {
         let since = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-        let user_sql = self.user_filter(is_admin);
+        let user_sql = if tag.is_some() {
+            self.user_filter_range(is_admin)
+        } else {
+            self.user_filter(is_admin)
+        };
 
         if let Some(t) = tag {
             let pattern = format!("%{}%", t);
@@ -1044,6 +1048,33 @@ mod tests {
         }
 
         let entries = store.list_by_tag("rust", 7, 2, false).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "bob task");
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn member_invoice_tag_filter_uses_user_id_placeholder() {
+        let db = temp_db();
+        let store = Store::open(Path::new(&db)).unwrap();
+        let now = Utc::now();
+        for (name, user_id) in [("alice task", 1), ("bob task", 2)] {
+            store
+                .insert_completed_entry(
+                    name,
+                    Some("billable"),
+                    None,
+                    now - Duration::hours(1),
+                    now,
+                    3600,
+                    user_id,
+                )
+                .unwrap();
+        }
+
+        let entries = store
+            .invoice_entries(7, Some("billable"), 2, false)
+            .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "bob task");
         let _ = fs::remove_file(&db);
