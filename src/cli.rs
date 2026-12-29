@@ -396,4 +396,20 @@ mod tests {
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(&out);
     }
+
+    #[tokio::test]
+    async fn export_rejects_unknown_format_without_creating_output() {
+        let db = temp_path("db");
+        Store::open(&db).unwrap();
+        let out = temp_path("xml");
+        let _ = std::fs::remove_file(&out);
+
+        let error = export(db.to_str().unwrap(), "xml", &out, 1, true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Unknown format: xml. Use json, csv, or ical.");
+        assert!(!out.exists());
+
+        let _ = std::fs::remove_file(&db);
+    }
 }

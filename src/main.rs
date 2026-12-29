@@ -526,3 +526,92 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_global_options_and_invoice_defaults() {
+        let args = Args::try_parse_from([
+            "trackerclaw",
+            "--db",
+            "data.db",
+            "--user",
+            "alice",
+            "invoice",
+            "--client",
+            "Acme",
+            "--output",
+            "invoice.html",
+        ])
+        .unwrap();
+
+        assert_eq!(args.db, PathBuf::from("data.db"));
+        assert_eq!(args.user.as_deref(), Some("alice"));
+        match args.cmd {
+            Some(Commands::Invoice {
+                client,
+                rate,
+                days,
+                tag,
+                project,
+                output,
+            }) => {
+                assert_eq!(client, "Acme");
+                assert_eq!(rate, None);
+                assert_eq!(days, 30);
+                assert_eq!(tag, None);
+                assert_eq!(project, None);
+                assert_eq!(output, PathBuf::from("invoice.html"));
+            }
+            _ => panic!("expected invoice command"),
+        }
+    }
+
+    #[test]
+    fn parses_all_entry_edit_fields() {
+        let args = Args::try_parse_from([
+            "trackerclaw",
+            "entry",
+            "edit",
+            "7",
+            "--name",
+            "Renamed",
+            "--tags",
+            "rust,billable",
+            "--started-at",
+            "2026-06-01T10:00:00Z",
+            "--ended-at",
+            "2026-06-01T11:00:00Z",
+        ])
+        .unwrap();
+
+        match args.cmd {
+            Some(Commands::Entry {
+                action:
+                    EntryAction::Edit {
+                        id,
+                        name,
+                        tags,
+                        started_at,
+                        ended_at,
+                    },
+            }) => {
+                assert_eq!(id, 7);
+                assert_eq!(name.as_deref(), Some("Renamed"));
+                assert_eq!(tags.as_deref(), Some("rust,billable"));
+                assert_eq!(started_at.as_deref(), Some("2026-06-01T10:00:00Z"));
+                assert_eq!(ended_at.as_deref(), Some("2026-06-01T11:00:00Z"));
+            }
+            _ => panic!("expected entry edit command"),
+        }
+    }
+
+    #[test]
+    fn rejects_missing_subcommands_and_required_options() {
+        assert!(Args::try_parse_from(["trackerclaw", "entry"]).is_err());
+        assert!(Args::try_parse_from(["trackerclaw", "invoice", "--client", "Acme"]).is_err());
+        assert!(Args::try_parse_from(["trackerclaw", "entry", "show", "not-a-number"]).is_err());
+    }
+}
