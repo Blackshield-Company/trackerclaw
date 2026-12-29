@@ -57,3 +57,86 @@ pub fn require_admin(role: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+            let path = std::env::temp_dir().join(format!(
+                "trackerclaw_auth_test_{}_{}",
+                std::process::id(),
+                n
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+
+        fn db(&self) -> PathBuf {
+            self.0.join("nested").join("tracker.db")
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn ensure_default_user_creates_parents_and_is_idempotent() {
+        let dir = TestDir::new();
+        let db = dir.db();
+        let db = db.to_str().unwrap();
+
+        ensure_default_user(db).unwrap();
+        ensure_default_user(db).unwrap();
+
+        let store = Store::open(Path::new(db)).unwrap();
+        assert_eq!(
+            store.list_users().unwrap(),
+            vec![(1, "default".to_string(), "admin".to_string())]
+        );
+    }
+
+    #[test]
+    fn resolve_current_user_uses_override_and_rejects_unknown_users() {
+        let dir = TestDir::new();
+        let db = dir.db();
+        let db = db.to_str().unwrap();
+        ensure_default_user(db).unwrap();
+        let alice_id = {
+            let store = Store::open(Path::new(db)).unwrap();
+            store.add_user("alice", "member").unwrap()
+        };
+
+        assert_eq!(
+            resolve_current_user(db, Some("alice")).unwrap(),
+            (alice_id, "alice".to_string(), "member".to_string())
+        );
+        let error = resolve_current_user(db, Some("missing"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("User 'missing' not found"));
+        assert!(error.contains("trackerclaw team add missing"));
+    }
+
+    #[test]
+    fn admin_check_rejects_non_admin_roles() {
+        assert!(require_admin("admin").is_ok());
+        for role in ["member", "Admin", ""] {
+            assert_eq!(
+                require_admin(role).unwrap_err().to_string(),
+                "Admin role required."
+            );
+        }
+    }
+}
