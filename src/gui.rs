@@ -713,14 +713,21 @@ mod tests {
         let srv = spawn_server().await;
         {
             let store = Store::open(&srv.db).unwrap();
-            let now = Utc::now();
+            let started = chrono::Local::now()
+                .date_naive()
+                .and_hms_opt(12, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .earliest()
+                .unwrap()
+                .with_timezone(&Utc);
             store
                 .insert_completed_entry(
                     "seed",
                     Some("rust"),
                     None,
-                    now - chrono::Duration::hours(2),
-                    now - chrono::Duration::hours(1),
+                    started,
+                    started + chrono::Duration::hours(1),
                     3600,
                     1,
                 )

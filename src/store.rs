@@ -313,7 +313,7 @@ impl Store {
              FROM entries
              WHERE started_at >= ?1 AND tags LIKE ?2{}
              ORDER BY started_at DESC",
-            self.user_filter(is_admin)
+            self.user_filter_range(is_admin)
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = if is_admin {
@@ -1021,6 +1021,31 @@ mod tests {
         let bob_view = store.list_recent(7, 2, false).unwrap();
         assert_eq!(bob_view.len(), 1);
         assert_eq!(bob_view[0].name, "bob task");
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn member_tag_filter_uses_user_id_placeholder() {
+        let db = temp_db();
+        let store = Store::open(Path::new(&db)).unwrap();
+        let now = Utc::now();
+        for (name, user_id) in [("alice task", 1), ("bob task", 2)] {
+            store
+                .insert_completed_entry(
+                    name,
+                    Some("rust"),
+                    None,
+                    now - Duration::hours(1),
+                    now,
+                    3600,
+                    user_id,
+                )
+                .unwrap();
+        }
+
+        let entries = store.list_by_tag("rust", 7, 2, false).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "bob task");
         let _ = fs::remove_file(&db);
     }
 
