@@ -165,6 +165,14 @@ fn load_existing_keys(
         .collect())
 }
 
+fn claim_import_key(
+    existing: &mut HashSet<(String, String)>,
+    description: &str,
+    started: &DateTime<Utc>,
+) -> bool {
+    existing.insert((description.to_string(), started.to_rfc3339()))
+}
+
 pub async fn import_toggl(db: &str, api_token: &str, start: &str, end: &str) -> Result<()> {
     let start_dt = parse_date(start)?;
     let end_dt = parse_date(end)?;
@@ -175,7 +183,7 @@ pub async fn import_toggl(db: &str, api_token: &str, start: &str, end: &str) -> 
         .await?;
 
     let store = Store::open(Path::new(db))?;
-    let existing = load_existing_keys(&store, start_dt, end_dt)?;
+    let mut existing = load_existing_keys(&store, start_dt, end_dt)?;
 
     let mut imported = 0;
     let mut skipped = 0;
@@ -188,7 +196,7 @@ pub async fn import_toggl(db: &str, api_token: &str, start: &str, end: &str) -> 
             Some(e.tags.join(","))
         };
 
-        if existing.contains(&(e.description.clone(), started.to_rfc3339())) {
+        if !claim_import_key(&mut existing, &e.description, &started) {
             skipped += 1;
             continue;
         }
@@ -279,7 +287,7 @@ pub async fn import_clockify(
         .await?;
 
     let store = Store::open(Path::new(db))?;
-    let existing = load_existing_keys(&store, start_dt, end_dt)?;
+    let mut existing = load_existing_keys(&store, start_dt, end_dt)?;
 
     let mut imported = 0;
     let mut skipped = 0;
@@ -303,7 +311,7 @@ pub async fn import_clockify(
             Some(tags.join(","))
         };
 
-        if existing.contains(&(e.description.clone(), started.to_rfc3339())) {
+        if !claim_import_key(&mut existing, &e.description, &started) {
             skipped += 1;
             continue;
         }
@@ -360,6 +368,20 @@ mod tests {
         let e: ClockifyEntry = serde_json::from_str(json).unwrap();
         assert_eq!(e.description, "Design");
         assert_eq!(e.project_id.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn import_keys_reject_duplicates_within_the_same_batch() {
+        let started = DateTime::parse_from_rfc3339("2020-01-02T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut existing = HashSet::new();
+        existing.insert(("existing".to_string(), started.to_rfc3339()));
+
+        assert!(!claim_import_key(&mut existing, "existing", &started));
+        assert!(claim_import_key(&mut existing, "new", &started));
+        assert!(!claim_import_key(&mut existing, "new", &started));
+        assert_eq!(existing.len(), 2);
     }
 
     #[test]
