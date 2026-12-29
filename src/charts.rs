@@ -5,6 +5,27 @@ const COLORS: &[&str] = &[
     "#ff3333", "#33ff33",
 ];
 
+fn xml_escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '&' if ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"]
+                .iter()
+                .any(|entity| text[index..].starts_with(entity)) =>
+            {
+                escaped.push('&');
+            }
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 pub fn bar_chart(data: &[(String, f64)], title: &str, width: u32, height: u32) -> String {
     if data.is_empty() {
         return format!(
@@ -38,7 +59,7 @@ pub fn bar_chart(data: &[(String, f64)], title: &str, width: u32, height: u32) -
         width,
         height,
         width / 2,
-        title
+        xml_escape(title)
     );
 
     // Y-axis labels and grid lines
@@ -90,7 +111,7 @@ pub fn bar_chart(data: &[(String, f64)], title: &str, width: u32, height: u32) -
                 height.saturating_sub(margin_bottom).saturating_add(15),
                 x + bar_width / 2.0,
                 height.saturating_sub(margin_bottom).saturating_add(15),
-                label_text
+                xml_escape(&label_text)
             );
         }
     }
@@ -147,7 +168,7 @@ pub fn pie_chart(data: &[(String, i64)], title: &str, width: u32, height: u32) -
         width,
         height,
         width / 2,
-        title,
+        xml_escape(title),
         cx,
         cy + radius + 20.0,
         total as f64 / 3600.0
@@ -208,7 +229,7 @@ pub fn pie_chart(data: &[(String, i64)], title: &str, width: u32, height: u32) -
             color,
             width.saturating_sub(125),
             ly + 10,
-            display_label,
+            xml_escape(&display_label),
             hours
         );
 
@@ -356,6 +377,29 @@ mod tests {
             350,
         );
         assert!(pie.contains("abcdefghijklmné..."));
+    }
+
+    #[test]
+    fn svg_charts_escape_text_exactly_once() {
+        let title = "Time & <focus> \"now\" 'today'";
+        let escaped_title = "Time &amp; &lt;focus&gt; &quot;now&quot; &apos;today&apos;";
+
+        let bar = bar_chart(&[("<&>\"'!".to_string(), 1.0)], title, 700, 300);
+        assert!(bar.contains(&format!(">{escaped_title}</text>")));
+        assert!(bar.contains(">&lt;&amp;&gt;&quot;&apos;!</text>"));
+
+        let pie = pie_chart(&[("<&>\"'project".to_string(), 3600)], title, 700, 350);
+        assert!(pie.contains(&format!(">{escaped_title}</text>")));
+        assert!(pie.contains(">&lt;&amp;&gt;&quot;&apos;project (1.0h)</text>"));
+
+        let escaped_title = "&lt;Safe&gt; &amp; &quot;Q&quot; &apos;A&apos;";
+        let bar = bar_chart(&[("&amp;".to_string(), 1.0)], escaped_title, 700, 300);
+        assert!(bar.contains(&format!(">{escaped_title}</text>")));
+        assert!(bar.contains(">&amp;</text>"));
+
+        let pie = pie_chart(&[("&amp;".to_string(), 3600)], escaped_title, 700, 350);
+        assert!(pie.contains(&format!(">{escaped_title}</text>")));
+        assert!(pie.contains(">&amp; (1.0h)</text>"));
     }
 
     #[test]
